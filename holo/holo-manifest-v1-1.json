@@ -1,0 +1,28 @@
+{
+ "artifacts": [
+  ".gitattributes",
+  ".hf-space.json",
+  "Dockerfile",
+  "README.md",
+  "a11oy_kernel.py",
+  "app.py",
+  "assets",
+  "assets/szl-card",
+  "assets/szl-card/mesh-receipts.svg",
+  "assets/szl-card/org-context.svg",
+  "cases.json",
+  "policy_bundle.json",
+  "requirements.txt",
+  "static",
+  "static/index.html",
+  "szl_space_brain.py",
+  "vertical_manifest.json"
+ ],
+ "generated_utc": "2026-11-26T23:30:41Z",
+ "head": "5705d02ccac86696e1c0eb5729a7ced088302f8e",
+ "kind": "space",
+ "renderer": "device stdlib fibonacci-axon v11",
+ "repo": "SZLHOLDINGS/puriq-markets",
+ "schema": "szl-holo-card/v1.1-ds-sp",
+ "sig_namespace": "file"
+}
