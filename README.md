@@ -2,10 +2,22 @@
 
 Operational GitHub-side source mirror of the Hugging Face Space [SZLHOLDINGS/puriq-markets](https://huggingface.co/spaces/SZLHOLDINGS/puriq-markets), wired by the estate wiring lap on 2026-12-08. This repo carries the Space frontend, backend and Dockerfile so the app builds and runs from GitHub, aligned with the live Space.
 
+## Scope and data boundary
+
+The Space card describes the app as read-only event-risk and forecast decision assurance. The image evaluates frozen demonstration cases and does not own product logic. Clinical use, patient data, PHI, and synthetic-only status are not addressed in the excerpt and are UNKNOWN.
+
 ## Run it
 
 - ```bash
 docker build -t puriq-markets . && docker run -p 7860:7860 puriq-markets
+## What this is NOT
+
+- The Space is not a trading bot.
+- It has no wallet, custody, or order authority.
+- The image does not own product logic.
+- Formula authority is NONE.
+- Status is ROADMAP until Hub runtime readback.
+
 ```
 - Live instance: https://huggingface.co/spaces/SZLHOLDINGS/puriq-markets
 
