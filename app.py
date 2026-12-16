@@ -26,6 +26,55 @@ ASSETS = ["BTC-USD", "ETH-USD", "SOL-USD"]
 app = FastAPI()
 
 
+# UX latency cap for the estate compute-plane call. This only bounds how long
+# /api/puriq waits; it does not change what the model gate decides. On timeout
+# the gate stays UNAVAILABLE (fail closed), exactly as before, only sooner.
+COMPUTE_PLANE_TIMEOUT_DEFAULT_S = 3.0
+COMPUTE_PLANE_TIMEOUT_MIN_S = 0.5
+COMPUTE_PLANE_TIMEOUT_MAX_S = 45.0
+
+
+def compute_plane_timeout_s() -> float:
+    """Return the compute-plane timeout from PURIQ_COMPUTE_PLANE_TIMEOUT_S.
+
+    Unset, unparsable or non-finite values use the default; values are clamped
+    to [0.5, 45] seconds so a typo cannot disable the bound.
+    """
+    raw = os.environ.get("PURIQ_COMPUTE_PLANE_TIMEOUT_S", "").strip()
+    try:
+        value = float(raw) if raw else COMPUTE_PLANE_TIMEOUT_DEFAULT_S
+    except ValueError:
+        value = COMPUTE_PLANE_TIMEOUT_DEFAULT_S
+    if not math.isfinite(value):
+        value = COMPUTE_PLANE_TIMEOUT_DEFAULT_S
+    return min(max(value, COMPUTE_PLANE_TIMEOUT_MIN_S), COMPUTE_PLANE_TIMEOUT_MAX_S)
+
+
+_NEGATED_PROCEED = ("not proceed", "n't proceed", "no proceed", "never proceed",
+                    "cannot proceed", "should not proceed", "avoid proceeding")
+
+
+def classify_model_verdict(answer: str) -> str:
+    """Map the model's free-text answer to FLAG, PASS or UNVERIFIED, failing closed.
+
+    PASS needs an unambiguous PROCEED: the first word is PROCEED, the answer never
+    mentions abstaining and never negates proceeding. Any mention of abstaining,
+    or a negated proceed ("do not proceed"), is FLAG. Everything else, including
+    an empty answer, is UNVERIFIED. "ABSTAIN, do not proceed" is FLAG, never PASS.
+    """
+    text = (answer or "").strip()
+    if not text:
+        return "UNVERIFIED"
+    low = text.lower()
+    words = low.replace("*", " ").replace("_", " ").replace("#", " ").split()
+    first = words[0].strip(".,:;!?-—–\"'()[]") if words else ""
+    if first == "abstain" or "abstain" in low or any(n in low for n in _NEGATED_PROCEED):
+        return "FLAG"
+    if first == "proceed":
+        return "PASS"
+    return "UNVERIFIED"
+
+
 def get(url, timeout=15):
     req = urllib.request.Request(url, headers={"User-Agent": "puriq/2.0"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -102,12 +151,11 @@ def puriq():
                                "messages": [{"role": "user", "content": q}]}).encode()
             req = urllib.request.Request("http://216.81.248.145:8100/v1/chat/completions",
                 data=body, headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=45) as r:
+            with urllib.request.urlopen(req, timeout=compute_plane_timeout_s()) as r:
                 d = json.loads(r.read())
             _m = d["choices"][0]["message"]
             ans = (_m.get("content") or _m.get("reasoning_content") or "")[:400]
-            _low = ans.lower()
-            _verdict = "FLAG" if ("abstain" in _low and "proceed" not in _low) else ("PASS" if "proceed" in _low else "UNVERIFIED")
+            _verdict = classify_model_verdict(ans)
             gates.append({"gate": "estate_model_verdict",
                           "verdict": _verdict,
                           "note": f"sovereign gate — Nemotron-3-Nano-4B on the SZL A6000 mesh: {ans[:180]}"})
