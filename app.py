@@ -112,36 +112,34 @@ def market(asset: str = "BTC-USD"):
 @app.get("/api/puriq")
 def puriq():
     """The abstention layer: live gates on live data — when NOT to trade."""
-    gates = []
-    btc_ok = False
+    # Use one feed observation for all gates. Never retry the model on a
+    # different market snapshot after feed validation has failed.
     try:
         btc = market("BTC-USD")
-        btc_ok = btc.get("state") == "MEASURED"
-        if btc.get("state") == "MEASURED":
-            vol = btc["vol_annualized_pct"]
-            gates.append({"gate": "volatility_regime",
-                          "value": f"{vol}%",
-                          "verdict": "FLAG" if vol > 80 else "PASS",
-                          "note": "annualized hourly-realized vol; >80% = size only what you can hold through a drawdown"})
-            cs = btc["candles"]
-            if cs:
-                drift = abs(btc["price"] - cs[0]["c"]) / cs[0]["c"] * 100
-                gates.append({"gate": "tape_vs_candle_drift",
-                              "value": f"{drift:.2f}%",
-                              "verdict": "FLAG" if drift > 1.0 else "PASS",
-                              "note": "live price vs last candle close; >1% = fast tape, widen stops or abstain"})
-        else:
-            gates.append({"gate": "feed", "verdict": "UNAVAILABLE",
-                          "note": "market feed unreachable — no signal served, fail closed"})
-    except Exception as e:
-        gates.append({"gate": "feed", "verdict": "UNAVAILABLE", "note": str(e)[:100]})
-    # THE SOVEREIGN GATE: the estate's own model (Nemotron on the A6000 mesh,
-    # served at compute plane :8100) reads the live tape and rules on abstention.
-    try:
-        btc = market("BTC-USD") if not btc_ok else btc
-    except Exception:
-        btc = {}
-    if btc.get("state") == "MEASURED":
+        if btc.get("state") != "MEASURED":
+            raise ValueError("no feed")
+        vol, last, close = btc["vol_annualized_pct"], btc["price"], btc["candles"][0]["c"]
+        if (not all(type(x) in (int, float) and math.isfinite(x) for x in (vol, last, close))
+                or min(last, close) <= 0 or vol < 0):
+            raise ValueError("invalid feed")
+        drift = abs(last - close) / close * 100
+        if not math.isfinite(drift):
+            raise ValueError("invalid drift")
+    except (KeyError, ValueError, IndexError, TypeError, ArithmeticError, OSError, AttributeError):
+        gates = [
+            {"gate": "feed", "verdict": "UNAVAILABLE", "note": "Market feed unavailable."},
+            {"gate": "estate_model_verdict", "verdict": "UNAVAILABLE",
+             "note": "No valid feed. Model call skipped."},
+        ]
+        state = "UNAVAILABLE"
+    else:
+        gates = [
+            {"gate": "volatility_regime", "value": f"{vol}%",
+             "verdict": "FLAG" if vol > 80 else "PASS", "note": "Annualized realized volatility."},
+            {"gate": "tape_vs_candle_drift", "value": f"{drift:.2f}%",
+             "verdict": "FLAG" if drift > 1.0 else "PASS", "note": "Ticker vs last candle close."},
+        ]
+        complete = False
         try:
             q = (f"You are the PURIQ abstention layer of an estate trading console. "
                  f"BTC trades at ${btc['price']:.0f} with {btc['vol_annualized_pct']}% annualized "
@@ -153,16 +151,27 @@ def puriq():
                 data=body, headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=compute_plane_timeout_s()) as r:
                 d = json.loads(r.read())
-            _m = d["choices"][0]["message"]
-            ans = (_m.get("content") or _m.get("reasoning_content") or "")[:400]
-            _verdict = classify_model_verdict(ans)
-            gates.append({"gate": "estate_model_verdict",
-                          "verdict": _verdict,
-                          "note": f"sovereign gate — Nemotron-3-Nano-4B on the SZL A6000 mesh: {ans[:180]}"})
-        except Exception as e:
-            gates.append({"gate": "estate_model_verdict", "verdict": "UNAVAILABLE",
-                          "note": f"estate compute plane unreachable — fail closed: {str(e)[:90]}"})
-    return {"state": "MEASURED" if any(g["verdict"] != "UNAVAILABLE" for g in gates) else "UNAVAILABLE",
+            choice = d["choices"][0]
+            complete = choice.get("finish_reason") == "stop"
+            answer = choice["message"].get("content")
+            # Private reasoning and truncated responses are never final verdicts.
+            if (not isinstance(answer, str) or choice.get("finish_reason") not in (None, "stop")
+                    or "<think" in answer.lower() or "</think>" in answer.lower()):
+                answer = ""
+            verdict = classify_model_verdict(answer)
+            # Older adapters may omit a stop marker. Keep a conservative FLAG,
+            # but never accept a positive answer without a complete response.
+            if verdict == "PASS" and not complete:
+                verdict = "UNVERIFIED"
+            note = ("No verified final model verdict." if verdict == "UNVERIFIED"
+                    else "Estate model verdict from the final response.")
+        except Exception:
+            verdict = "UNAVAILABLE"
+            note = "Model service unavailable — fail closed."
+        gates.append({"gate": "estate_model_verdict", "verdict": verdict, "note": note})
+        # Measurement completeness is independent of whether the model flagged risk.
+        state = "MEASURED" if complete and verdict in ("PASS", "FLAG") else "PARTIAL"
+    return {"state": state,
             "gates": gates,
             "doctrine": "PURIQ abstains when the data is stale, the tape drifts, or the regime exceeds your mandate — the edge is knowing when NOT to trade."}
 

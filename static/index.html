@@ -251,17 +251,53 @@ async function loadSparks() {
   }
 }
 async function loadGates() {
+  const panel = document.getElementById("gates");
+  const doctrine = document.getElementById("doctrine");
   try {
     const p = await j("/api/puriq");
-    document.getElementById("gates").innerHTML = (p.gates || []).map(g => {
+    const rows = document.createDocumentFragment();
+    const status = document.createElement("div");
+    status.setAttribute("role", "status");
+    if (!Array.isArray(p.gates) || !p.gates.length) throw new Error("No gate data");
+    const complete = p.gates.length === 3 &&
+      ["volatility_regime", "tape_vs_candle_drift", "estate_model_verdict"]
+      .every(name => p.gates.some(g => g.gate === name && ["PASS", "FLAG"].includes(g.verdict)));
+    if (p.state === "MEASURED" && complete) {
+      status.className = "sub";
+      status.textContent = "All gates measured";
+    } else if (p.state === "UNAVAILABLE") {
+      status.className = "down";
+      status.textContent = "Gate data unavailable";
+    } else {
+      status.className = "flag";
+      status.textContent = "Incomplete gate data";
+    }
+    rows.append(status);
+    for (const g of p.gates) {
+      const row = document.createElement("div");
+      row.className = "gate";
+      const badge = document.createElement("span");
       const cls = g.verdict === "PASS" ? "up" : g.verdict === "FLAG" ? "flag" : "down";
-      return `<div class="gate"><span class="v ${cls}">${g.verdict}</span> ${g.gate}
-        ${g.value ? `<span class="sub">· ${g.value}</span>` : ""}
-        <div class="n">${g.note}</div></div>`;
-    }).join("");
-    document.getElementById("doctrine").textContent = p.doctrine || "";
+      badge.className = "v " + cls;
+      badge.textContent = g.verdict;
+      row.append(badge, " " + g.gate);
+      if (g.value) {
+        const value = document.createElement("span");
+        value.className = "sub";
+        value.textContent = " · " + g.value;
+        row.append(value);
+      }
+      const note = document.createElement("div");
+      note.className = "n";
+      note.textContent = g.note || "";
+      row.append(note);
+      rows.append(row);
+    }
+    panel.replaceChildren(rows);
+    doctrine.textContent = p.doctrine || "";
   } catch (e) {
-    document.getElementById("gates").innerHTML = '<span class="down">PURIQ UNAVAILABLE — fail closed</span>';
+    panel.textContent = "PURIQ UNAVAILABLE — fail closed";
+    doctrine.textContent = "";
   }
 }
 load(); loadSparks(); loadGates();
