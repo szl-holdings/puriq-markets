@@ -1,1 +1,3 @@
-# stdlib only — kernel ships in-image
+# Direct web app dependencies. The image requires the full hashed Linux lock.
+fastapi==0.141.1
+uvicorn==0.52.1

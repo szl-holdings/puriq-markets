@@ -14,7 +14,9 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -89,6 +91,17 @@ def candles(asset: str, granularity: int = 3600):
             for c in d[:168]]  # one week of hourly candles
 
 
+def _check_recency(ticker, cs, now):
+    """Use one UI polling interval and the two most recent hourly buckets."""
+    timestamp = datetime.fromisoformat(ticker["time"].replace("Z", "+00:00"))
+    if timestamp.tzinfo is None or not 0 <= now - timestamp.timestamp() <= 60:
+        raise ValueError("Ticker outside the current refresh interval")
+    bucket = cs[0]["t"]
+    if (type(bucket) is not int or bucket % 3600 or
+            int(now // 3600) - bucket // 3600 not in (0, 1)):
+        raise ValueError("Expected the current or last completed hourly bucket")
+
+
 @app.get("/api/market")
 def market(asset: str = "BTC-USD"):
     if asset not in ASSETS:
@@ -96,8 +109,12 @@ def market(asset: str = "BTC-USD"):
     try:
         cs = candles(asset)
         ticker = get(f"https://api.exchange.coinbase.com/products/{asset}/ticker")
+        _check_recency(ticker, cs, time.time())
         last = float(ticker["price"])
         closes = [c["c"] for c in cs][::-1]
+        if (len(closes) < 2 or not math.isfinite(last) or last <= 0 or
+                not all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in closes)):
+            raise ValueError("Invalid market observation")
         rets = [math.log(closes[i + 1] / closes[i]) for i in range(len(closes) - 1)]
         mean = sum(rets) / len(rets)
         var = sum((r - mean) ** 2 for r in rets) / max(len(rets) - 1, 1)
@@ -105,8 +122,8 @@ def market(asset: str = "BTC-USD"):
         return {"asset": asset, "state": "MEASURED", "price": last,
                 "candles": cs, "vol_annualized_pct": round(vol_ann, 2),
                 "source": "Coinbase public API (keyless)", "window": "168h hourly"}
-    except Exception as e:
-        return {"asset": asset, "state": "UNAVAILABLE", "reason": str(e)[:120]}
+    except Exception:
+        return {"asset": asset, "state": "UNAVAILABLE", "reason": "No valid current feed"}
 
 
 @app.get("/api/puriq")
@@ -151,9 +168,17 @@ def puriq():
                 data=body, headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=compute_plane_timeout_s()) as r:
                 d = json.loads(r.read())
-            choice = d["choices"][0]
-            complete = choice.get("finish_reason") == "stop"
-            answer = choice["message"].get("content")
+            choices = d["choices"]
+            if not isinstance(choices, list) or len(choices) != 1 or d.get("error"):
+                raise ValueError("Expected one completion")
+            choice = choices[0]
+            message = choice["message"]
+            if (message.get("role") not in (None, "assistant") or message.get("tool_calls")
+                    or message.get("function_call") or message.get("refusal")
+                    or choice.get("index", 0) != 0):
+                raise ValueError("Expected an assistant message")
+            complete = choice.get("finish_reason") == "stop" and message.get("role") == "assistant"
+            answer = message.get("content")
             # Private reasoning and truncated responses are never final verdicts.
             if (not isinstance(answer, str) or choice.get("finish_reason") not in (None, "stop")
                     or "<think" in answer.lower() or "</think>" in answer.lower()):
@@ -163,7 +188,7 @@ def puriq():
             # but never accept a positive answer without a complete response.
             if verdict == "PASS" and not complete:
                 verdict = "UNVERIFIED"
-            note = ("No verified final model verdict." if verdict == "UNVERIFIED"
+            note = ("No verified final model verdict." if verdict == "UNVERIFIED" or not complete
                     else "Estate model verdict from the final response.")
         except Exception:
             verdict = "UNAVAILABLE"

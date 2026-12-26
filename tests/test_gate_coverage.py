@@ -19,7 +19,7 @@ class GateCoverageTest(unittest.TestCase):
         self.upstream = self.enterContext(patch.object(app.urllib.request, "urlopen"))
 
     def evaluate(self, message, finish_reason="stop"):
-        result = {"choices": [{"message": message, "finish_reason": finish_reason}]}
+        result = {"choices": [{"message": {"role": "assistant", **message}, "finish_reason": finish_reason}]}
         self.upstream.return_value = io.BytesIO(json.dumps(result).encode())
         return app.puriq()
 
@@ -90,3 +90,35 @@ class GateCoverageTest(unittest.TestCase):
         result = app.puriq()
         self.assertEqual(result["state"], "PARTIAL")
         self.require_model_gate(result, "UNAVAILABLE")
+
+    def test_reject_ambiguous_or_wrong_role(self):
+        for message in ({"role": "user"}, {"role": None}, {"tool_calls": [{}]}, {"refusal": "stop"}):
+            result = self.evaluate({**message, "content": "PROCEED"})
+            self.assertEqual(result["state"], "PARTIAL")
+            self.assertNotEqual(result["gates"][-1]["verdict"], "PASS")
+        choice = {"message": {"role": "assistant", "content": "PROCEED"}, "finish_reason": "stop"}
+        self.upstream.return_value = io.BytesIO(json.dumps({"choices": [choice, choice]}).encode())
+        self.require_model_gate(app.puriq(), "UNAVAILABLE")
+
+
+class RecencyTest(unittest.TestCase):
+    def test_refresh_and_bucket_boundaries(self):
+        from datetime import datetime, timezone
+        now = 1800000000
+        for age, hours, valid in [(0, 0, True), (60, 1, True), (61, 0, False),
+                                  (-1, 0, False), (1, 2, False), (1, -1, False)]:
+            tick = {"time": datetime.fromtimestamp(now - age, timezone.utc).isoformat()}
+            rows = [{"t": now - hours * 3600}]
+            if valid:
+                app._check_recency(tick, rows, now)
+            else:
+                with self.assertRaises(ValueError):
+                    app._check_recency(tick, rows, now)
+
+    def test_stale_ticker_does_not_call_inference(self):
+        with patch.object(app, "get", return_value={"time": "2001-01-01T01:00:00Z", "price": "1"}), \
+                patch.object(app, "candles", return_value=[{"t": 0, "c": 1}]), \
+                patch.object(app.urllib.request, "urlopen") as upstream:
+            result = app.puriq()
+            upstream.assert_not_called()
+            self.assertEqual(result["state"], "UNAVAILABLE")

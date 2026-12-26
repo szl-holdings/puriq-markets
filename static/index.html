@@ -45,7 +45,7 @@ a{color:var(--neon);text-decoration:none}
 <div class="wrap">
   <header>
     <h1><b>PURIQ MARKETS</b> · SZL HOLDINGS</h1>
-    <span class="pill ok" id="live"> LIVE</span>
+    <span class="pill" id="live"> CHECKING FEED</span>
   </header>
   <p class="sub">The receipted trading console — live Coinbase data, a 3D volatility surface, and an abstention layer that tells you when NOT to trade. Fail-closed: unreachable = UNAVAILABLE, never faked.</p>
 
@@ -65,7 +65,7 @@ a{color:var(--neon);text-decoration:none}
     </div>
     <div>
       <div class="card" style="margin-bottom:16px">
-        <h2>PURIQ abstention gates</h2>
+        <h2>PURIQ abstention gates · BTC-USD</h2>
         <div id="gates"><span class="sub">evaluating…</span></div>
         <p class="sub" id="doctrine" style="margin-top:8px"></p>
       </div>
@@ -224,10 +224,16 @@ function spark(asset, price, closes) {
   return box;
 }
 
-async function j(u) { const r = await fetch(u); if (!r.ok) throw new Error(r.status); return r.json(); }
+async function j(u) { const r = await fetch(u, {cache:"no-store", signal:AbortSignal.timeout(45000)}); if (!r.ok) throw new Error(r.status); return r.json(); }
+let loadNumber = 0;
 async function load() {
+  const request = ++loadNumber;
+  const label = document.getElementById("live");
+  label.className = "pill";
+  label.textContent = "CHECKING FEED";
   try {
     const m = await j("/api/market?asset=" + asset);
+    if (request !== loadNumber) return;
     if (m.state !== "MEASURED") throw new Error(m.reason || "unavailable");
     CANDLES = m.candles;
     document.getElementById("price").textContent = "$" + m.price.toLocaleString();
@@ -235,10 +241,15 @@ async function load() {
     document.getElementById("meta").textContent =
       `${m.source} · ${m.window} · realized vol ${m.vol_annualized_pct}% annualized`;
     drawSurface(); drawHeat(m.candles);
+    label.textContent = "MARKET FEED LIVE";
+    label.className = "pill ok";
   } catch (e) {
+    if (request !== loadNumber) return;
+    label.textContent = "FEED UNAVAILABLE";
+    label.className = "pill down";
     document.getElementById("price").textContent = "UNAVAILABLE";
     document.getElementById("meta").textContent = "feed unreachable — fail closed: " + e;
-    CANDLES = []; drawSurface();
+    CANDLES = []; drawSurface(); drawHeat([]);
   }
 }
 async function loadSparks() {
