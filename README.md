@@ -98,7 +98,7 @@ Packet 8 program digest `9f72a0a97cc99c52279cc7f75984d8df05b50b05038599420856658
 
 A receipt-bearing dataset of the [SZL Holdings](https://huggingface.co/SZLHOLDINGS) estate: every artifact family carries its dated audit and source links.
 
-- **Repo:** [SZLHOLDINGS/puriq-markets](https://huggingface.co/SZLHOLDINGS/puriq-markets)
+- **Repo:** [SZLHOLDINGS/puriq-markets](https://huggingface.co/spaces/SZLHOLDINGS/puriq-markets)
 - **Canonical source:** https://github.com/szl-holdings (org)
 
 <p><img src="assets/szl-card/mesh-receipts.svg" alt="Receipt families" width="720" /></p>
