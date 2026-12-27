@@ -2,6 +2,14 @@
 
 This repository builds the read-only market dashboard. Its [hosted Space](https://huggingface.co/spaces/SZLHOLDINGS/puriq-markets) has a separate release process. Verify the running source before relying on behavior documented here.
 
+## Scope and data boundary
+
+The public feed supplies ticker and hourly candle data. The model gate receives a BTC-USD price and annualized volatility in a fixed prompt. It accepts no positions, accounts, trading keys or user instructions. The example cases are frozen fixtures. No inference is performed on them.
+
+## Limitations
+
+The dashboard cannot establish an individual mandate or authorize a trade. A completed check describes one observation and can flag risk. An unavailable feed, missing authentication, an expired ticker or a malformed completion cannot produce a positive model result. Model identity in a response is a service claim. Operator approval, the actual model artifact and the deployed build need separate verification.
+
 ## Run the Linux x86-64 image
 
 ```bash
