@@ -1,27 +1,33 @@
-# puriq-markets (GitHub backing repo: WIRED)
+# PURIQ Markets
 
-Operational GitHub-side source mirror of the Hugging Face Space [SZLHOLDINGS/puriq-markets](https://huggingface.co/spaces/SZLHOLDINGS/puriq-markets), wired by the estate wiring lap on 2026-12-08. This repo carries the Space frontend, backend and Dockerfile so the app builds and runs from GitHub, aligned with the live Space.
+This repository builds the read-only market dashboard. Its [hosted Space](https://huggingface.co/spaces/SZLHOLDINGS/puriq-markets) has a separate release process. Verify the running source before relying on behavior documented here.
 
 ## Scope and data boundary
 
-The Space card describes the app as read-only event-risk and forecast decision assurance. The image evaluates frozen demonstration cases and does not own product logic. Clinical use, patient data, PHI, and synthetic-only status are not addressed in the excerpt and are UNKNOWN.
+This non-clinical dashboard accepts no patient data. The public feed supplies ticker and hourly candle data. The model gate receives a BTC-USD price and annualized volatility in a fixed prompt. It accepts no positions, accounts, trading keys or user instructions. The example cases are frozen fixtures. No inference is performed on them.
 
-## Run it
+## Limitations
 
-- ```bash
-docker build -t puriq-markets . && docker run -p 7860:7860 puriq-markets
-## What this is NOT
+The dashboard cannot establish an individual mandate or authorize a trade. A completed check describes one observation and can flag risk. An unavailable feed, missing authentication, an expired ticker or a malformed completion cannot produce a positive model result. Model identity in a response is a service claim. Operator approval, the actual model artifact and the deployed build need separate verification.
 
-- The Space is not a trading bot.
-- It has no wallet, custody, or order authority.
-- The image does not own product logic.
-- Formula authority is NONE.
-- Status is ROADMAP until Hub runtime readback.
+## Run the Linux x86-64 image
 
+```bash
+docker build -t puriq-markets .
+docker run --rm --read-only -p 127.0.0.1:7860:7860 puriq-markets
 ```
-- Live instance: https://huggingface.co/spaces/SZLHOLDINGS/puriq-markets
 
-## Alignment facts
+The dashboard reads public market data and displays frozen assurance cases. It has no wallet, custody or order authority. The health endpoint checks the process only.
+
+## Model gate
+
+By default the app makes no inference requests. A valid market feed with an unavailable model returns `PARTIAL`. A missing or expired feed returns `UNAVAILABLE`. A measured response can still flag risk.
+
+An approved deployment provides both `PURIQ_COMPUTE_HOST` (a DNS name only) and `PURIQ_COMPUTE_BEARER` (a dedicated runtime secret). Never put the token in the image or repository. The worker sends a single HTTPS POST to `/v1/chat/completions` on port 443. Redirects and proxy environment variables are disabled. The response must identify `nemotron3-nano-4b` and use the chat completions format. Only an unambiguous final assistant decision qualifies for a positive result.
+
+`PURIQ_COMPUTE_PLANE_TIMEOUT_S` defaults to three seconds for the model call. Market retrieval has a separate timeout. Test with `python -m pytest -q` and `node tests/check_gate_coverage.cjs` using offline fixtures. A release requires separate verification against the approved service.
+
+## Historical alignment record
 
 - Text files mirrored from the Space tree: 18
 - Skipped (binary or >256KB): Dockerfile. Binaries remain on the Space; nothing was fabricated to fill them.

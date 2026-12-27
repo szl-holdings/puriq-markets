@@ -11,14 +11,17 @@ Two layers, honestly separated:
 Fail closed: unreachable feed = UNAVAILABLE, never zero, never stale-cached.
 """
 from __future__ import annotations
+import asyncio
 import json
 import math
 import os
+import re
 import time
 import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
@@ -100,6 +103,7 @@ def _check_recency(ticker, cs, now):
     if (type(bucket) is not int or bucket % 3600 or
             int(now // 3600) - bucket // 3600 not in (0, 1)):
         raise ValueError("Expected the current or last completed hourly bucket")
+    return timestamp.timestamp()
 
 
 @app.get("/api/market")
@@ -109,7 +113,7 @@ def market(asset: str = "BTC-USD"):
     try:
         cs = candles(asset)
         ticker = get(f"https://api.exchange.coinbase.com/products/{asset}/ticker")
-        _check_recency(ticker, cs, time.time())
+        observed = _check_recency(ticker, cs, time.time())
         last = float(ticker["price"])
         closes = [c["c"] for c in cs][::-1]
         if (len(closes) < 2 or not math.isfinite(last) or last <= 0 or
@@ -119,21 +123,78 @@ def market(asset: str = "BTC-USD"):
         mean = sum(rets) / len(rets)
         var = sum((r - mean) ** 2 for r in rets) / max(len(rets) - 1, 1)
         vol_ann = var ** 0.5 * (24 * 365) ** 0.5 * 100
-        return {"asset": asset, "state": "MEASURED", "price": last,
+        return {"asset": asset, "state": "MEASURED", "price": last, "ticker_time": observed,
                 "candles": cs, "vol_annualized_pct": round(vol_ann, 2),
                 "source": "Coinbase public API (keyless)", "window": "168h hourly"}
     except Exception:
         return {"asset": asset, "state": "UNAVAILABLE", "reason": "No valid current feed"}
 
 
+MODEL_ID = "nemotron3-nano-4b"
+RESPONSE_LIMIT = 64 * 1024
+# Operators supply one DNS name, never a user-controlled URL, path or port.
+_GATE_HOST = re.compile(
+    r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}"
+)
+
+
+def _gate_config():
+    host = os.environ.get("PURIQ_COMPUTE_HOST", "")
+    token = os.environ.get("PURIQ_COMPUTE_BEARER", "")
+    if (len(host) > 253 or not _GATE_HOST.fullmatch(host)
+            or host.lower().endswith(".localhost")
+            or not re.fullmatch(r"[A-Za-z0-9._~+/-]{1,4096}={0,2}", token)):
+        raise ValueError("No valid operator configuration")
+    return f"https://{host}/v1/chat/completions", token
+
+
+def _invalid_number(value):
+    raise ValueError("Non-finite JSON value")
+
+
+def _unique_fields(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("Duplicate response field")
+        obj[key] = value
+    return obj
+
+
+async def _completion(question: str, *, timeout: float) -> dict:
+    """Use only the configured authenticated service. Never follow redirects."""
+    url, token = _gate_config()
+    payload = {"model": MODEL_ID, "max_tokens": 160,
+               "messages": [{"role": "user", "content": question}]}
+    headers = {"Authorization": f"Bearer {token}", "Accept-Encoding": "identity"}
+    async with asyncio.timeout(timeout):
+        async with httpx.AsyncClient(trust_env=False, follow_redirects=False,
+                                     timeout=timeout) as client:
+            async with client.stream("POST", url, headers=headers, json=payload) as response:
+                media = response.headers.get("content-type", "").split(";")[0].strip()
+                if (response.status_code != 200 or media.lower() != "application/json"
+                        or response.headers.get("content-encoding", "identity").lower() != "identity"):
+                    raise ValueError("Unexpected model response")
+                data = bytearray()
+                async for part in response.aiter_raw():
+                    if len(data) + len(part) > RESPONSE_LIMIT:
+                        raise ValueError("Model response exceeds limit")
+                    data.extend(part)
+    result = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_fields, parse_constant=_invalid_number)
+    if not isinstance(result, dict) or result.get("model") != MODEL_ID:
+        raise ValueError("Unexpected model identity")
+    return result
+
+
 @app.get("/api/puriq")
-def puriq():
+async def puriq():
     """The abstention layer: live gates on live data — when NOT to trade."""
     # Use one feed observation for all gates. Never retry the model on a
     # different market snapshot after feed validation has failed.
     try:
-        btc = market("BTC-USD")
-        if btc.get("state") != "MEASURED":
+        btc = await asyncio.to_thread(market, "BTC-USD")
+        if (btc.get("state") != "MEASURED" or type(btc.get("ticker_time")) not in (int, float)
+                or not 0 <= time.time() - btc["ticker_time"] <= 60):
             raise ValueError("no feed")
         vol, last, close = btc["vol_annualized_pct"], btc["price"], btc["candles"][0]["c"]
         if (not all(type(x) in (int, float) and math.isfinite(x) for x in (vol, last, close))
@@ -160,22 +221,18 @@ def puriq():
         try:
             q = (f"You are the PURIQ abstention layer of an estate trading console. "
                  f"BTC trades at ${btc['price']:.0f} with {btc['vol_annualized_pct']}% annualized "
-                 f"realized volatility. In one sentence: should a mandate-limited trader "
-                 f"ABSTAIN or PROCEED right now, and why? Start your answer with ABSTAIN or PROCEED.")
-            body = json.dumps({"model": "nemotron3-nano-4b", "max_tokens": 160,
-                               "messages": [{"role": "user", "content": q}]}).encode()
-            req = urllib.request.Request("http://216.81.248.145:8100/v1/chat/completions",
-                data=body, headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=compute_plane_timeout_s()) as r:
-                d = json.loads(r.read())
+                 f"realized volatility. Should a mandate-limited trader abstain or proceed? "
+                 f"Reply with exactly ABSTAIN or PROCEED.")
+            d = await _completion(q, timeout=compute_plane_timeout_s())
             choices = d["choices"]
-            if not isinstance(choices, list) or len(choices) != 1 or d.get("error"):
+            if not isinstance(choices, list) or len(choices) != 1 or d.get("error") is not None:
                 raise ValueError("Expected one completion")
             choice = choices[0]
             message = choice["message"]
-            if (message.get("role") not in (None, "assistant") or message.get("tool_calls")
-                    or message.get("function_call") or message.get("refusal")
-                    or choice.get("index", 0) != 0):
+            if (message.get("role") not in (None, "assistant") or message.get("tool_calls") not in (None, [])
+                    or message.get("function_call") is not None or message.get("refusal") is not None
+                    or choice.get("error") is not None or message.get("error") is not None
+                    or type(choice.get("index", 0)) is not int or choice.get("index", 0) != 0):
                 raise ValueError("Expected an assistant message")
             complete = choice.get("finish_reason") == "stop" and message.get("role") == "assistant"
             answer = message.get("content")
@@ -186,16 +243,25 @@ def puriq():
             verdict = classify_model_verdict(answer)
             # Older adapters may omit a stop marker. Keep a conservative FLAG,
             # but never accept a positive answer without a complete response.
-            if verdict == "PASS" and not complete:
+            if verdict == "PASS" and (not complete or answer.strip() not in ("PROCEED", "PROCEED.")):
                 verdict = "UNVERIFIED"
             note = ("No verified final model verdict." if verdict == "UNVERIFIED" or not complete
                     else "Estate model verdict from the final response.")
         except Exception:
             verdict = "UNAVAILABLE"
             note = "Model service unavailable — fail closed."
-        gates.append({"gate": "estate_model_verdict", "verdict": verdict, "note": note})
-        # Measurement completeness is independent of whether the model flagged risk.
-        state = "MEASURED" if complete and verdict in ("PASS", "FLAG") else "PARTIAL"
+        # A valid ticker can expire while the model is responding.
+        if not 0 <= time.time() - btc["ticker_time"] <= 60:
+            gates = [
+                {"gate": "feed", "verdict": "UNAVAILABLE", "note": "Market observation expired."},
+                {"gate": "estate_model_verdict", "verdict": "UNAVAILABLE",
+                 "note": "Discarded result for an expired observation."},
+            ]
+            state = "UNAVAILABLE"
+        else:
+            gates.append({"gate": "estate_model_verdict", "verdict": verdict, "note": note})
+            # Measurement completeness is independent of whether the model flagged risk.
+            state = "MEASURED" if complete and verdict in ("PASS", "FLAG") else "PARTIAL"
     return {"state": state,
             "gates": gates,
             "doctrine": "PURIQ abstains when the data is stale, the tape drifts, or the regime exceeds your mandate — the edge is knowing when NOT to trade."}

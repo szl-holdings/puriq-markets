@@ -1,8 +1,8 @@
 """Fail-closed tests for the PURIQ estate model gate (verdict parser and latency cap)."""
-import io
-import json
+import asyncio
 import socket
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -54,32 +54,26 @@ def _gate(result):
 
 def test_timeout_keeps_gate_unavailable_and_uses_cap(monkeypatch):
     monkeypatch.delenv("PURIQ_COMPUTE_PLANE_TIMEOUT_S", raising=False)
-    monkeypatch.setattr(app, "market", lambda asset="BTC-USD": dict(MEASURED))
+    monkeypatch.setattr(app, "market", lambda asset="BTC-USD": dict(MEASURED, ticker_time=time.time()))
     seen = {}
 
-    def fake_urlopen(req, timeout=None):
+    async def fake_completion(question, *, timeout):
         seen["timeout"] = timeout
         raise socket.timeout("timed out")
 
-    monkeypatch.setattr(app.urllib.request, "urlopen", fake_urlopen)
-    gate = _gate(app.puriq())
+    monkeypatch.setattr(app, "_completion", fake_completion)
+    gate = _gate(asyncio.run(app.puriq()))
     assert seen["timeout"] == 3.0
     assert len(gate) == 1 and gate[0]["verdict"] == "UNAVAILABLE"
     assert "fail closed" in gate[0]["note"]
 
 
-class _Resp(io.BytesIO):
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
 def test_model_abstain_with_proceed_word_is_flag_end_to_end(monkeypatch):
-    monkeypatch.setattr(app, "market", lambda asset="BTC-USD": dict(MEASURED))
+    monkeypatch.setattr(app, "market", lambda asset="BTC-USD": dict(MEASURED, ticker_time=time.time()))
     body = {"choices": [{"message": {"content": "ABSTAIN, do not proceed: regime too hot."}}]}
-    monkeypatch.setattr(app.urllib.request, "urlopen",
-                        lambda req, timeout=None: _Resp(json.dumps(body).encode()))
-    gate = _gate(app.puriq())
+    async def fake_completion(question, *, timeout):
+        return body
+
+    monkeypatch.setattr(app, "_completion", fake_completion)
+    gate = _gate(asyncio.run(app.puriq()))
     assert gate[0]["verdict"] == "FLAG"
