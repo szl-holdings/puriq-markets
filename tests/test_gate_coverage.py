@@ -1,7 +1,8 @@
 """Offline route checks. The model and feed are never contacted."""
-import io
+import asyncio
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -14,14 +15,14 @@ class GateCoverageTest(unittest.TestCase):
     def setUp(self):
         self.market = self.enterContext(patch.object(app, "market"))
         self.market.return_value = {
-            "state": "MEASURED", "price": 1, "vol_annualized_pct": 2, "candles": [{"c": 1}]
+            "state": "MEASURED", "price": 1, "ticker_time": time.time(), "vol_annualized_pct": 2, "candles": [{"c": 1}]
         }
-        self.upstream = self.enterContext(patch.object(app.urllib.request, "urlopen"))
+        self.upstream = self.enterContext(patch.object(app, "_completion"))
 
     def evaluate(self, message, finish_reason="stop"):
         result = {"choices": [{"message": {"role": "assistant", **message}, "finish_reason": finish_reason}]}
-        self.upstream.return_value = io.BytesIO(json.dumps(result).encode())
-        return app.puriq()
+        self.upstream.return_value = result
+        return asyncio.run(app.puriq())
 
     def require_model_gate(self, result, expected):
         gates = [g for g in result["gates"] if g["gate"] == "estate_model_verdict"]
@@ -30,7 +31,7 @@ class GateCoverageTest(unittest.TestCase):
 
     def test_unavailable_market_has_no_retry_or_model_call(self):
         self.market.return_value = {"state": "UNAVAILABLE"}
-        result = app.puriq()
+        result = asyncio.run(app.puriq())
         self.market.assert_called_once_with("BTC-USD")
         self.upstream.assert_not_called()
         self.assertEqual(result["state"], "UNAVAILABLE")
@@ -40,14 +41,14 @@ class GateCoverageTest(unittest.TestCase):
         for field, value in (("price", float("nan")), ("candles", []), ("candles", [{"c": 0}])):
             with self.subTest(field=field, value=value):
                 with patch.dict(self.market.return_value, {field: value}):
-                    result = app.puriq()
+                    result = asyncio.run(app.puriq())
                 self.upstream.assert_not_called()
                 self.assertEqual(result["state"], "UNAVAILABLE")
                 self.require_model_gate(result, "UNAVAILABLE")
 
     def test_timeout_leaves_feed_explicitly_partial(self):
         self.upstream.side_effect = TimeoutError("provider detail")
-        result = app.puriq()
+        result = asyncio.run(app.puriq())
         self.assertEqual(result["state"], "PARTIAL")
         self.require_model_gate(result, "UNAVAILABLE")
         self.assertNotIn("provider detail", json.dumps(result))
@@ -86,8 +87,8 @@ class GateCoverageTest(unittest.TestCase):
         self.assertEqual(result["state"], "PARTIAL")
 
     def test_malformed_provider_is_unavailable(self):
-        self.upstream.return_value = io.BytesIO(b'{"choices":[]}')
-        result = app.puriq()
+        self.upstream.return_value = {"choices": []}
+        result = asyncio.run(app.puriq())
         self.assertEqual(result["state"], "PARTIAL")
         self.require_model_gate(result, "UNAVAILABLE")
 
@@ -97,8 +98,8 @@ class GateCoverageTest(unittest.TestCase):
             self.assertEqual(result["state"], "PARTIAL")
             self.assertNotEqual(result["gates"][-1]["verdict"], "PASS")
         choice = {"message": {"role": "assistant", "content": "PROCEED"}, "finish_reason": "stop"}
-        self.upstream.return_value = io.BytesIO(json.dumps({"choices": [choice, choice]}).encode())
-        self.require_model_gate(app.puriq(), "UNAVAILABLE")
+        self.upstream.return_value = {"choices": [choice, choice]}
+        self.require_model_gate(asyncio.run(app.puriq()), "UNAVAILABLE")
 
 
 class RecencyTest(unittest.TestCase):
@@ -118,7 +119,7 @@ class RecencyTest(unittest.TestCase):
     def test_stale_ticker_does_not_call_inference(self):
         with patch.object(app, "get", return_value={"time": "2001-01-01T01:00:00Z", "price": "1"}), \
                 patch.object(app, "candles", return_value=[{"t": 0, "c": 1}]), \
-                patch.object(app.urllib.request, "urlopen") as upstream:
-            result = app.puriq()
+                patch.object(app, "_completion") as upstream:
+            result = asyncio.run(app.puriq())
             upstream.assert_not_called()
             self.assertEqual(result["state"], "UNAVAILABLE")
