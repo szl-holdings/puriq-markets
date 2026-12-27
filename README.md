@@ -4,7 +4,7 @@ This repository builds the read-only market dashboard. Its [hosted Space](https:
 
 ## Scope and data boundary
 
-The public feed supplies ticker and hourly candle data. The model gate receives a BTC-USD price and annualized volatility in a fixed prompt. It accepts no positions, accounts, trading keys or user instructions. The example cases are frozen fixtures. No inference is performed on them.
+This non-clinical dashboard accepts no patient data. The public feed supplies ticker and hourly candle data. The model gate receives a BTC-USD price and annualized volatility in a fixed prompt. It accepts no positions, accounts, trading keys or user instructions. The example cases are frozen fixtures. No inference is performed on them.
 
 ## Limitations
 
